@@ -31,6 +31,33 @@ because unchanged files are skipped and old vectors do not match the new model.
 
 API: `uvicorn ragkit.api:app`, then `POST /ask` with an `x-api-key` header.
 
+## Use it from your app or agent
+
+| Endpoint | Purpose | Key needs |
+| --- | --- | --- |
+| `POST /documents` (file, groups) | Upload, store and index | `write: true` |
+| `DELETE /documents/{name}` | Remove file, chunks and tables | `write: true` |
+| `POST /context` | Passages with sources, for your own LLM | any key |
+| `POST /tables/query` | One validated SELECT on a permitted table | any key |
+| `POST /ask` | A checked answer | any key |
+
+Agents can use MCP instead: `pip install -e '.[mcp]'`, set `RAGKIT_MCP_TENANT`,
+`RAGKIT_MCP_GROUPS` and `RAGKIT_QDRANT_URL`, then run `ragkit-mcp` (stdio). It offers
+`search_context` and `query_table`.
+
+## Storing files in S3 or Google Cloud Storage
+
+```bash
+pip install -e '.[s3]'    # or '.[gcs]'
+export RAGKIT_STORAGE_URL=s3://my-bucket/rag       # or gs://my-bucket/rag
+ragkit ingest s3://my-bucket/incoming --tenant acme --group finance   # pull existing files
+```
+
+Credentials come from the cloud SDK (IAM role or workload identity preferred). Keep the
+bucket private with encryption and versioning on. Only original files go to the bucket:
+the index, table data and catalogues stay in Qdrant and `RAGKIT_DATA_DIR`, so give that
+folder a persistent disk and run a single API instance.
+
 ## How it works
 
 | Step | What happens |
@@ -64,6 +91,6 @@ The rules are written for English. A clause or answer that crosses a PDF page is
 - Query rewriting, parent-child chunks, contextual retrieval
 - Faithfulness and factual-correctness evals (Ragas or DeepEval)
 - Tracing, audit log, rate limits
-- Safe concurrent ingestion (run one ingest process at a time)
-
-Deleting a source file does not remove it from the index; call `Pipeline.delete`.
+- Several API instances or ingest processes on one data folder
+- Automatic sync: deleting a file in your bucket does not remove it from the index
+- A background queue for large uploads, and malware scanning

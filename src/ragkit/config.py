@@ -9,6 +9,7 @@ def _env(name: str, default: str = "") -> str:
 @dataclass
 class Settings:
     data_dir: str = field(default_factory=lambda: _env("DATA_DIR", ".ragkit"))
+    storage_url: str = field(default_factory=lambda: _env("STORAGE_URL"))  # s3://, gs://, path
     qdrant_url: str = field(default_factory=lambda: _env("QDRANT_URL"))  # empty = embedded
     embedder: str = field(default_factory=lambda: _env("EMBEDDER", "hash"))  # hash | fastembed
     embed_model: str = field(default_factory=lambda: _env("EMBED_MODEL", "BAAI/bge-small-en-v1.5"))

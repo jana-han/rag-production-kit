@@ -1,7 +1,10 @@
 import hashlib
 import json
+import tempfile
+import threading
 from pathlib import Path
 
+from .blobs import open_blobs, safe_name
 from .chunking import chunk_blocks, table_summary
 from .classify import SCANNED, classify
 from .config import Settings
@@ -41,6 +44,9 @@ class Pipeline:
         path = "" if in_memory else str(root / "qdrant")
         self.store = Store(embedder, url=s.qdrant_url, path=path)
         self.tables = TableCatalog(root / "tables")
+        self.blobs = open_blobs(s.storage_url, root / "files")
+        # Guards the embedded index and the JSON catalogues. One process per data folder.
+        self.lock = threading.RLock()
         self.reranker = Reranker(s.reranker_model) if s.reranker_model else None
         self.llm = llm or (
             LLM(s.llm_base_url, s.llm_model, s.llm_api_key) if s.llm_base_url else None
@@ -50,32 +56,40 @@ class Pipeline:
             json.loads(self.manifest_path.read_text()) if self.manifest_path.exists() else {}
         )
 
-    def ingest(self, path: str | Path, tenant: str, groups: list[str]) -> dict:
-        """Index a file. Unchanged files are skipped; changed files replace old data."""
+    def ingest(
+        self, path: str | Path, tenant: str, groups: list[str], name: str | None = None
+    ) -> dict:
+        """Store and index a file. Unchanged files are skipped; changed files replace old data."""
         path = Path(path)
-        doc_id = hashlib.sha256(f"{tenant}/{path.name}".encode()).hexdigest()[:16]
-        meta = "|".join((INDEX_VERSION, *sorted(groups))).encode()
-        digest = hashlib.sha256(path.read_bytes() + meta).hexdigest()
-        if self.manifest.get(doc_id) == digest:
-            return {"doc_id": doc_id, "status": "unchanged", "warnings": []}
-        doc = parse(path)  # parse before deleting, so a bad file keeps the old version
-        profile = classify(path, doc, self.llm)
-        self.delete(path.name, tenant)
-        if profile.type == SCANNED:  # not recorded, so it is retried once OCR is available
-            return {
-                "doc_id": doc_id,
-                "status": "needs_ocr",
-                "type": profile.type,
-                "warnings": doc.warnings,
-            }
-        chunks = chunk_blocks(doc.blocks, doc_id, path.name, profile.type)
-        for i, table in enumerate(doc.tables):
-            table_id = f"t_{doc_id}_{i}"
-            self.tables.add(table, table_id, doc_id, tenant, groups)
-            chunks.append(table_summary(table, table_id, doc_id, path.name, profile.type))
-        self.store.add(chunks, tenant, groups)
-        self.manifest[doc_id] = digest
-        self._save_manifest()
+        name = safe_name(name or path.name)
+        doc_id = _doc_id(tenant, name)
+        data = path.read_bytes()
+        meta = "|".join((INDEX_VERSION, self.settings.storage_url, *sorted(groups))).encode()
+        digest = hashlib.sha256(data + meta).hexdigest()
+        with self.lock:
+            if self.manifest.get(doc_id, {}).get("digest") == digest:
+                return {"doc_id": doc_id, "status": "unchanged", "warnings": []}
+            doc = parse(path)  # parse before deleting, so a bad file keeps the old version
+            profile = classify(path, doc, self.llm)
+            self._drop_index(doc_id, tenant)
+            self.blobs.put(_blob_key(tenant, name), data)
+            # An empty digest is never "unchanged", so scanned files are retried.
+            scanned = profile.type == SCANNED
+            self.manifest[doc_id] = {"digest": "" if scanned else digest, "groups": groups}
+            self._save_manifest()
+            if scanned:
+                return {
+                    "doc_id": doc_id,
+                    "status": "needs_ocr",
+                    "type": profile.type,
+                    "warnings": doc.warnings,
+                }
+            chunks = chunk_blocks(doc.blocks, doc_id, name, profile.type)
+            for i, table in enumerate(doc.tables):
+                table_id = f"t_{doc_id}_{i}"
+                self.tables.add(table, table_id, doc_id, tenant, groups)
+                chunks.append(table_summary(table, table_id, doc_id, name, profile.type))
+            self.store.add(chunks, tenant, groups)
         return {
             "doc_id": doc_id,
             "status": "indexed",
@@ -85,15 +99,70 @@ class Pipeline:
             "warnings": doc.warnings,
         }
 
+    def ingest_storage(
+        self, source_url: str, tenant: str, groups: list[str]
+    ) -> list[tuple[str, dict]]:
+        """Pull every file from a bucket or folder. For operators only, never for API callers."""
+        source = open_blobs(source_url, Path(source_url))
+        results = []
+        for key in source.list():
+            try:
+                with tempfile.TemporaryDirectory() as folder:
+                    local = Path(folder) / Path(safe_name(key)).name
+                    local.write_bytes(source.get(key))
+                    results.append((key, self.ingest(local, tenant, groups, name=key)))
+            except Exception as error:  # one bad file must not stop the rest
+                results.append((key, {"status": "failed", "warnings": [str(error)]}))
+        return results
+
+    def check_can_change(self, name: str, who: Principal) -> None:
+        """A writer may only replace or delete documents shared solely with their own groups."""
+        existing = self.manifest.get(_doc_id(who.tenant, safe_name(name)))
+        if existing and not set(existing["groups"]) <= who.groups:
+            raise PermissionError("you cannot change this document")
+
     def delete(self, name: str, tenant: str) -> None:
-        doc_id = hashlib.sha256(f"{tenant}/{name}".encode()).hexdigest()[:16]
+        name = safe_name(name)
+        doc_id = _doc_id(tenant, name)
+        with self.lock:
+            self._drop_index(doc_id, tenant)
+            if self.manifest.pop(doc_id, None):
+                self.blobs.delete(_blob_key(tenant, name))
+                self._save_manifest()
+
+    def _drop_index(self, doc_id: str, tenant: str) -> None:
         self.store.delete(doc_id, tenant)
         self.tables.delete(doc_id, tenant)
-        if self.manifest.pop(doc_id, None):
-            self._save_manifest()
+
+    def context(self, question: str, who: Principal) -> dict:
+        """Evidence for an outside LLM or agent. Same access and relevance rules as ask()."""
+        hits = self.retrieve(question, who)
+        if hits and not self.reranker:
+            if coverage(question, [h.text for h in hits]) < self.settings.min_coverage:
+                hits = []
+        passages = []
+        for i, h in enumerate(hits, start=1):
+            passage = {
+                "id": i,
+                "text": h.text,
+                "source": h.source,
+                "location": h.location,
+                "type": h.doc_type,
+            }
+            if h.table_id and self.tables.allowed([h.table_id], who):
+                passage["table_id"] = h.table_id
+                passage["schema"] = self.tables.schema([h.table_id])
+            passages.append(passage)
+        return {"found": bool(passages), "passages": passages}
+
+    def query_table(self, table_id: str, sql: str, who: Principal) -> dict:
+        with self.lock:
+            columns, rows = self.tables.run(sql, [table_id], who)
+        return {"columns": columns, "rows": [list(r) for r in rows]}
 
     def retrieve(self, question: str, who: Principal) -> list[Chunk]:
-        hits = self.store.search(question, who, self.settings.candidates)
+        with self.lock:
+            hits = self.store.search(question, who, self.settings.candidates)
         if self.reranker and hits:
             scores = self.reranker.score(question, [h.text for h in hits])
             for hit, score in zip(hits, scores):
@@ -155,6 +224,15 @@ class Pipeline:
 
     def _save_manifest(self) -> None:
         self.manifest_path.write_text(json.dumps(self.manifest, indent=2))
+
+
+def _doc_id(tenant: str, name: str) -> str:
+    return hashlib.sha256(f"{tenant}/{name}".encode()).hexdigest()[:16]
+
+
+def _blob_key(tenant: str, name: str) -> str:
+    # Hashed so that a tenant name can never shape the storage path.
+    return f"{hashlib.sha256(tenant.encode()).hexdigest()[:16]}/{name}"
 
 
 def _format(value) -> str:
