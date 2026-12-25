@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from .chunking import chunk_blocks, table_summary
+from .classify import SCANNED, classify
 from .config import Settings
 from .embedding import Reranker, make_embedder
 from .llm import LLM
@@ -12,6 +13,7 @@ from .store import Store
 from .tables import TableCatalog
 from .validate import check_answer, coverage
 
+INDEX_VERSION = "2"  # bump when parsing or chunking changes, so files are re-indexed
 NOT_FOUND = "I could not find this in the documents you have access to."
 
 ANSWER_PROMPT = (
@@ -52,22 +54,33 @@ class Pipeline:
         """Index a file. Unchanged files are skipped; changed files replace old data."""
         path = Path(path)
         doc_id = hashlib.sha256(f"{tenant}/{path.name}".encode()).hexdigest()[:16]
-        digest = hashlib.sha256(path.read_bytes() + "|".join(sorted(groups)).encode()).hexdigest()
+        meta = "|".join((INDEX_VERSION, *sorted(groups))).encode()
+        digest = hashlib.sha256(path.read_bytes() + meta).hexdigest()
         if self.manifest.get(doc_id) == digest:
             return {"doc_id": doc_id, "status": "unchanged", "warnings": []}
         doc = parse(path)  # parse before deleting, so a bad file keeps the old version
+        profile = classify(path, doc, self.llm)
         self.delete(path.name, tenant)
-        chunks = chunk_blocks(doc.blocks, doc_id, path.name)
+        if profile.type == SCANNED:  # not recorded, so it is retried once OCR is available
+            return {
+                "doc_id": doc_id,
+                "status": "needs_ocr",
+                "type": profile.type,
+                "warnings": doc.warnings,
+            }
+        chunks = chunk_blocks(doc.blocks, doc_id, path.name, profile.type)
         for i, table in enumerate(doc.tables):
             table_id = f"t_{doc_id}_{i}"
             self.tables.add(table, table_id, doc_id, tenant, groups)
-            chunks.append(table_summary(table, table_id, doc_id, path.name))
+            chunks.append(table_summary(table, table_id, doc_id, path.name, profile.type))
         self.store.add(chunks, tenant, groups)
         self.manifest[doc_id] = digest
         self._save_manifest()
         return {
             "doc_id": doc_id,
             "status": "indexed",
+            "type": profile.type,
+            "reason": profile.reason,
             "chunks": len(chunks),
             "warnings": doc.warnings,
         }

@@ -42,6 +42,21 @@ API: `uvicorn ragkit.api:app`, then `POST /ask` with an `x-api-key` header.
 | Check | Citations exist, numbers appear in the evidence, a second model pass checks claims |
 | Abstain | Returns "not found" rather than an unsupported answer |
 
+## Document types
+
+Each file is classified at ingest, and the result and reason are printed.
+
+| Type | How it is recognised | How it is handled |
+| --- | --- | --- |
+| spreadsheet | `.xlsx`, `.csv` | Full tables to SQL, summaries to search |
+| scanned | PDF with no extractable text | Reported as `needs_ocr`, not indexed |
+| faq | Repeated question lines | One chunk per question and answer |
+| contract | Numbered clauses and legal wording | One chunk per clause, cited by number |
+| mixed | Text with tables | Heading-based chunks plus SQL tables |
+| general | Anything else (the LLM may refine it) | Heading-based chunks |
+
+The rules are written for English. A clause or answer that crosses a PDF page is split.
+
 ## Not done yet
 
 - OCR for scanned PDFs, and chart extraction or vision answering

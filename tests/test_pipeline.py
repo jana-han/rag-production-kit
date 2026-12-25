@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
+from pypdf import PdfWriter
 
 from ragkit import api
 from ragkit.config import Settings
@@ -145,3 +146,57 @@ def test_api_requires_key(tmp_path, monkeypatch):
     body = {"question": "How many days of annual leave?"}
     assert client.post("/ask", json=body).status_code == 401
     assert client.post("/ask", json=body, headers={"x-api-key": "k1"}).status_code == 200
+
+
+CONTRACT_TEXT = """# Services agreement
+
+1.1 The parties shall keep all terms of this agreement confidential.
+1.2 The supplier shall invoice monthly.
+2.1 Either party may terminate this agreement with 30 days notice.
+2.2 Liability shall not exceed the fees paid.
+"""
+
+FAQ_TEXT = """Q: How do I reset my password?
+Use the reset link on the sign-in page.
+
+Q: Where can I download invoices?
+Open Billing, then History.
+
+Q: Can I change my plan?
+Yes, from Settings at any time.
+"""
+
+
+@pytest.mark.parametrize(
+    "name,content,doc_type,chunks",
+    [
+        ("msa.md", CONTRACT_TEXT, "contract", 4),
+        ("help.txt", FAQ_TEXT, "faq", 3),
+        ("steps.md", "# Setup\n\n1.1 Open the box.\n1.2 Plug it in.\n1.3 Wait.", "general", 1),
+    ],
+)
+def test_document_type_drives_chunking(tmp_path, name, content, doc_type, chunks):
+    pipeline = make(tmp_path / "data")
+    path = tmp_path / name
+    path.write_text(content)
+    result = pipeline.ingest(path, "demo", ["everyone"])
+    assert (result["type"], result["chunks"]) == (doc_type, chunks)
+
+
+def test_contract_answers_cite_the_clause(tmp_path):
+    pipeline = make(tmp_path / "data")
+    path = tmp_path / "msa.md"
+    path.write_text(CONTRACT_TEXT)
+    pipeline.ingest(path, "demo", ["everyone"])
+    hit = pipeline.retrieve("How much notice to terminate the agreement?", ME)[0]
+    assert hit.location.endswith("clause 2.1") and hit.doc_type == "contract"
+
+
+def test_scanned_pdf_is_reported_and_retried(tmp_path):
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    path = tmp_path / "scan.pdf"
+    writer.write(path)
+    pipeline = make(tmp_path / "data")
+    for _ in range(2):
+        assert pipeline.ingest(path, "demo", ["everyone"])["status"] == "needs_ocr"

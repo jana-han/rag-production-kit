@@ -40,6 +40,7 @@ class Chunk:
     kind: str = "text"  # text | table
     table_id: str = ""
     score: float = 0.0
+    doc_type: str = "general"
 
 
 @dataclass
