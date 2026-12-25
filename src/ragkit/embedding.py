@@ -1,7 +1,10 @@
 import hashlib
 import math
 import re
+import unicodedata
 from collections import Counter
+
+from .errors import ConfigError
 
 STOPWORDS = frozenset(
     "a an and are as at be by can do does for from how i in is it its many much of on or our "
@@ -9,9 +12,24 @@ STOPWORDS = frozenset(
 )
 
 
+ARABIC_MARKS = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+ARABIC_LETTERS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه"})
+ARABIC_STOPWORDS = frozenset("في من على الي عن ما هو هي هل كم متي كيف او ثم ان مع هذا هذه".split())
+
+
 def terms(text: str) -> list[str]:
-    words = re.findall(r"\w+", text.lower())
-    return [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if w not in STOPWORDS]
+    """Words for keyword matching, with light English and Arabic normalisation."""
+    text = ARABIC_MARKS.sub("", unicodedata.normalize("NFKC", text.lower()))
+    out = []
+    for word in re.findall(r"\w+", text.translate(ARABIC_LETTERS)):
+        if word in STOPWORDS or word in ARABIC_STOPWORDS:
+            continue
+        if word.startswith("ال") and len(word) > 4:
+            word = word[2:]
+        elif word.isascii() and len(word) > 3 and word.endswith("s"):
+            word = word[:-1]
+        out.append(word)
+    return out
 
 
 def _bucket(term: str, size: int) -> int:
@@ -72,4 +90,4 @@ def make_embedder(kind: str, model: str):
         return HashEmbedder()
     if kind == "fastembed":
         return FastEmbedder(model)
-    raise ValueError(f"unknown embedder: {kind}")
+    raise ConfigError(f"unknown embedder: {kind}")

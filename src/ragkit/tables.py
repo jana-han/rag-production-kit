@@ -14,11 +14,13 @@ import duckdb
 import sqlglot
 from sqlglot import exp
 
+from .errors import RagError
+
 MAX_ROWS = 200
 TIMEOUT_SECONDS = 5
 
 
-class UnsafeSQL(ValueError):
+class UnsafeSQL(RagError, ValueError):
     pass
 
 

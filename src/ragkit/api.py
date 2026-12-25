@@ -9,11 +9,14 @@ import secrets
 import tempfile
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .blobs import safe_name
+from .errors import ProviderError
 from .models import Principal
 from .pipeline import Pipeline
 
@@ -22,8 +25,14 @@ MAX_UPLOAD = 25 * 1024 * 1024
 app = FastAPI(title="rag-production-kit")
 
 
+@app.exception_handler(ProviderError)
+def provider_down(request, error):
+    return JSONResponse({"detail": "model provider unavailable"}, status_code=503)
+
+
 class Question(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    history: list[Annotated[str, Field(max_length=2000)]] = Field(default=[], max_length=10)
 
 
 class TableQuery(BaseModel):
@@ -57,13 +66,13 @@ def writer(key: dict = Depends(_key)) -> Principal:
 @app.post("/ask")
 def ask(body: Question, who: Principal = Depends(principal)):
     """A written, checked answer."""
-    return pipeline().ask(body.question, who)
+    return pipeline().ask(body.question, who, body.history)
 
 
 @app.post("/context")
 def context(body: Question, who: Principal = Depends(principal)):
     """Passages only, for your own LLM or agent."""
-    return pipeline().context(body.question, who)
+    return pipeline().context(body.question, who, body.history)
 
 
 @app.post("/tables/query")

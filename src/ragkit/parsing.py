@@ -4,21 +4,24 @@ import csv
 import re
 from pathlib import Path
 
-from openpyxl import load_workbook
-from openpyxl.utils import get_column_letter
-
+from .errors import UnsupportedDocument
 from .models import Block, ParsedDoc, Table
+from .spreadsheets import read_xls, read_xlsx
+from .vision import MIME, add_visuals, read_image
 
 TEXT = {".md", ".txt"}
 DOCLING = {".docx", ".pptx", ".html"}
 
 
-def parse(path: Path) -> ParsedDoc:
+def parse(path: Path, vision=None) -> ParsedDoc:
     suffix = path.suffix.lower()
     if suffix in TEXT:
         return _markdown(path.read_text(encoding="utf-8"))
     if suffix == ".xlsx":
-        return _xlsx(path)
+        tables, warnings = read_xlsx(path)
+        return ParsedDoc(tables=tables, warnings=warnings)
+    if suffix == ".xls":
+        return ParsedDoc(tables=read_xls(path))
     if suffix == ".csv":
         with path.open(newline="", encoding="utf-8-sig") as f:
             rows = [r for r in csv.reader(f) if any(c.strip() for c in r)]
@@ -26,13 +29,25 @@ def parse(path: Path) -> ParsedDoc:
         if rows:
             doc.tables.append(Table(path.stem, rows[0], rows[1:], f"rows 1-{len(rows)}"))
         return doc
+    if suffix in MIME:
+        return read_image(path, vision)
     if suffix == ".pdf":
-        return _docling(path) if _has_docling() else _pdf_text(path)
+        docling = _has_docling()
+        doc = _docling(path) if docling else _pdf_text(path)
+        if vision:
+            add_visuals(path, doc, vision, set() if docling else _thin_pages(doc))
+        return doc
     if suffix in DOCLING:
         if not _has_docling():
-            raise ValueError(f"{suffix} needs the optional extra: pip install '.[docling]'")
+            raise UnsupportedDocument(
+                f"{suffix} needs the optional extra: pip install '.[docling]'"
+            )
         return _docling(path)
-    raise ValueError(f"unsupported file type: {suffix}")
+    raise UnsupportedDocument(f"unsupported file type: {suffix}")
+
+
+def _thin_pages(doc: ParsedDoc) -> set[int]:
+    return {int(m.group(1)) for w in doc.warnings if (m := re.match(r"page (\d+): little", w))}
 
 
 def _markdown(text: str) -> ParsedDoc:
@@ -53,43 +68,6 @@ def _markdown(text: str) -> ParsedDoc:
         else:
             buf.append(line)
     flush()
-    return doc
-
-
-def _xlsx(path: Path) -> ParsedDoc:
-    """One table per non-empty sheet, first non-empty row as header.
-
-    Reads cached formula values. Not handled yet: several tables on one sheet,
-    multi-row or merged headers.
-    """
-    doc = ParsedDoc()
-    wb = load_workbook(path, data_only=True)
-    for ws in wb.worksheets:
-        rows = [
-            (i, list(r))
-            for i, r in enumerate(ws.iter_rows(values_only=True), start=1)
-            if any(c not in (None, "") for c in r)
-        ]
-        if not rows:
-            continue
-        width = max(
-            (j + 1 for _, r in rows for j, c in enumerate(r) if c not in (None, "")), default=0
-        )
-        header = [str(c) if c is not None else "" for c in rows[0][1][:width]]
-        body = [r[:width] for _, r in rows[1:]]
-        rng = f"{ws.title}!A{rows[0][0]}:{get_column_letter(width)}{rows[-1][0]}"
-        doc.tables.append(Table(f"{path.stem} {ws.title}", header, body, rng))
-
-    formulas = load_workbook(path, data_only=False, read_only=True)
-    for ws in formulas.worksheets:
-        cached = wb[ws.title]
-        for row in ws.iter_rows():
-            for cell in row:
-                value = getattr(cell, "value", None)
-                if isinstance(value, str) and value.startswith("="):
-                    if cached[cell.coordinate].value is None:
-                        doc.warnings.append(f"{ws.title}!{cell.coordinate}: formula has no value")
-    formulas.close()
     return doc
 
 

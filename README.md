@@ -3,6 +3,36 @@
 Grounded answers over documents and spreadsheets: hybrid search for text, SQL for tables,
 and checks on every answer.
 
+## Use it as a library
+
+```bash
+pip install 'rag-production-kit @ git+https://github.com/jana-han/rag-production-kit'
+```
+
+```python
+from ragkit import Pipeline, Principal
+
+rag = Pipeline()
+rag.ingest("policy.pdf", tenant="acme", groups=["hr"])
+print(rag.ask("How much annual leave is there?", Principal("acme", frozenset({"hr"}))).text)
+```
+
+Build `Principal` from your own authentication, never from the request body.
+
+| Need | How |
+| --- | --- |
+| Swap a part | `Pipeline(llm=..., embedder=..., reranker=..., store=...)` |
+| Survive provider outages | Retries built in; set `RAGKIT_LLM_FALLBACK_BASE_URL` and `_MODEL` |
+| Mask PII before model calls | `RAGKIT_REDACT_PII=1` or `redactor=Redactor(...)` |
+| Audit and telemetry | `RAGKIT_AUDIT_LOG=audit.jsonl` or `on_event=your_function` |
+| Replay an answer | `answer.audit_id` and `answer.lineage` |
+| Async apps | `await rag.aask(...)`, `await rag.acontext(...)` |
+| Catch errors | Every library error derives from `RagError` |
+
+PII masking matches common patterns only, and does not cover page images or your own
+embedder or reranker. Audit records hold questions and answers, so protect the file.
+`aask` runs in a thread; answers are not streamed because they are checked before release.
+
 ## Quick start (offline, no models)
 
 ```bash
@@ -29,7 +59,7 @@ set -a; source .env; set +a
 Use a fresh `RAGKIT_DATA_DIR` and Qdrant collection when you change the embedding model,
 because unchanged files are skipped and old vectors do not match the new model.
 
-API: `uvicorn ragkit.api:app`, then `POST /ask` with an `x-api-key` header.
+API: `pip install -e '.[server]'`, `uvicorn ragkit.api:app`, then `POST /ask` with an `x-api-key` header.
 
 ## Use it from your app or agent
 
@@ -87,7 +117,7 @@ Each file is classified at ingest, and the result and reason are printed.
 | Type | How it is recognised | How it is handled |
 | --- | --- | --- |
 | spreadsheet | `.xlsx`, `.csv` | Full tables to SQL, summaries to search |
-| scanned | PDF with no extractable text | Reported as `needs_ocr`, not indexed |
+| scanned | PDF or image with no extractable text | Read by the vision model if set, else `needs_ocr` |
 | faq | Repeated question lines | One chunk per question and answer |
 | contract | Numbered clauses and legal wording | One chunk per clause, cited by number |
 | mixed | Text with tables | Heading-based chunks plus SQL tables |
@@ -95,13 +125,29 @@ Each file is classified at ingest, and the result and reason are printed.
 
 The rules are written for English. A clause or answer that crosses a PDF page is split.
 
+## Answer quality
+
+| Feature | What it does | Needs |
+| --- | --- | --- |
+| Scans and charts | A vision model reads pages without text and describes figures | `.[vision]`, `RAGKIT_VISION_MODEL` |
+| Messy spreadsheets | Several tables per sheet, title rows, merged cells, two-row headers, `.xls` | `.[xls]` for `.xls` |
+| Parent and child chunks | Small pieces are searched; the whole section goes to the model | nothing |
+| Contextual retrieval | A search note per chunk, never used as evidence | `RAGKIT_CONTEXTUAL=1`, an LLM |
+| Follow-up questions | Send `history`; it is rewritten into a full question | an LLM |
+| Latest version | `policy-v2` hides `policy-v1` unless you ask for a previous version | `-v2` style file names |
+| Arabic | Keyword normalisation, clause and question detection | a multilingual embedding model |
+
+Values read from charts are estimates. Model calls during ingestion block queries until that file
+is done. Arabic has only been tested with keyword matching.
+
 ## Not done yet
 
-- OCR for scanned PDFs, and chart extraction or vision answering
-- Several tables on one sheet, merged or multi-row headers, legacy `.xls`
-- Query rewriting, parent-child chunks, contextual retrieval
+- Charts drawn as vector graphics (no embedded image) are not sent to the vision model
+- Native Excel charts, and headers more than two rows deep
 - Faithfulness and factual-correctness evals (Ragas or DeepEval)
-- Tracing, audit log, rate limits
+- OpenTelemetry export, cost budgets, rate limits, caching
+- Index versioning with shadow runs before switching
+- Streaming answers
 - Several API instances or ingest processes on one data folder
 - Automatic sync: deleting a file in your bucket does not remove it from the index
 - A background queue for large uploads, and malware scanning

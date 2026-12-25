@@ -156,7 +156,7 @@ def test_upload_context_query_delete(tmp_path, monkeypatch):
     found = client.post("/context", json=body, headers={"x-api-key": "r"}).json()
     table_id = found["passages"][0]["table_id"]
     other = client.post("/context", json=body, headers={"x-api-key": "o"}).json()
-    assert other == {"found": False, "passages": []}
+    assert other["found"] is False and other["passages"] == []
 
     query = {"table_id": table_id, "sql": f"SELECT SUM(revenue) AS total FROM {table_id}"}
     result = client.post("/tables/query", json=query, headers={"x-api-key": "r"})

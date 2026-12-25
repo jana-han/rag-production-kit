@@ -41,6 +41,8 @@ class Chunk:
     table_id: str = ""
     score: float = 0.0
     doc_type: str = "general"
+    parent: str = ""  # the whole section, given to the model when a small piece matches
+    note: str = ""  # model-written search context; indexed but never used as evidence
 
 
 @dataclass
@@ -49,4 +51,7 @@ class Answer:
     citations: list[Chunk] = field(default_factory=list)
     abstained: bool = False
     sql: str = ""
+    question: str = ""  # the standalone question, when a follow-up was rewritten
     checks: list[str] = field(default_factory=list)  # failed checks, empty when clean
+    audit_id: str = ""
+    lineage: dict = field(default_factory=dict)  # sources, versions, prompts, models, tokens

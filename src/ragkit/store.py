@@ -33,10 +33,11 @@ class Store:
     def add(self, chunks: list[Chunk], tenant: str, groups: list[str]) -> None:
         if not chunks:
             return
-        vectors = self.embedder.embed([c.text for c in chunks])
+        searchable = [f"{c.note}\n{c.text}" if c.note else c.text for c in chunks]
+        vectors = self.embedder.embed(searchable)
         points = []
-        for chunk, dense in zip(chunks, vectors):
-            indices, values = sparse(chunk.text)
+        for chunk, text, dense in zip(chunks, searchable, vectors):
+            indices, values = sparse(text)
             payload = {k: v for k, v in chunk.__dict__.items() if k != "score"}
             payload |= {"tenant": tenant, "groups": groups}
             points.append(

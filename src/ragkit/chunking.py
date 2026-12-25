@@ -4,6 +4,7 @@ from .classify import CLAUSE, CONTRACT, FAQ, QUESTION
 from .models import Block, Chunk, Table
 
 MAX_WORDS = 350  # word count as a simple stand-in for tokens
+CHILD_WORDS = 120
 
 
 def chunk_blocks(
@@ -18,8 +19,28 @@ def chunk_blocks(
             for part in _split(section):
                 # A long clause split in two keeps its number on both halves.
                 head = f"{context} > {label}" if label else context
-                chunks.append(Chunk(f"{head}\n{part}", doc_id, source, location, doc_type=doc_type))
+                whole = f"{head}\n{part}"
+                for child in _children(part):
+                    chunks.append(
+                        Chunk(
+                            f"{head}\n{child}",
+                            doc_id,
+                            source,
+                            location,
+                            doc_type=doc_type,
+                            parent=whole,
+                        )
+                    )
     return chunks
+
+
+def _children(section: str) -> list[str]:
+    """Small overlapping windows for precise search; short sections stay whole."""
+    words = section.split()
+    if len(words) <= CHILD_WORDS:
+        return [section]
+    step = CHILD_WORDS - 20
+    return [" ".join(words[i : i + CHILD_WORDS]) for i in range(0, len(words) - 20, step)]
 
 
 def _sections(text: str, doc_type: str) -> list[tuple[str, str]]:

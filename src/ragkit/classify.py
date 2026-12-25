@@ -20,14 +20,17 @@ SPREADSHEET, SCANNED, FAQ, CONTRACT, MIXED, GENERAL = TYPES = (
 )
 LLM_TYPES = (FAQ, CONTRACT, GENERAL)  # the others are facts about the file, not judgement
 
-QUESTION = re.compile(r"^\s*(?:Q\s*\d*\s*[:.)]\s*\S.*|[A-Z][^.!?\n]{5,200}\?)\s*$", re.M)
+QUESTION = re.compile(
+    r"^\s*(?:Q\s*\d*\s*[:.)]\s*\S.*|[A-Z][^.!?\n]{5,200}\?|[\u0600-\u06FF][^.!?\n]{5,200}[?\u061F])\s*$",
+    re.M,
+)
 CLAUSE = re.compile(
-    r"^\s*((?:(?:Clause|Article|Section)\s+\d+(?:\.\d+)*)|\d+(?:\.\d+)+)[.):]?[ \t]+\S",
+    r"^\s*((?:(?:Clause|Article|Section|المادة|البند)\s+\d+(?:\.\d+)*)|\d+(?:\.\d+)+)[.):]?[ \t]+\S",
     re.M | re.I,
 )
 LEGAL = re.compile(
     r"\b(shall|hereby|herein|thereof|agreement|parties|indemnif\w+|liabilit\w+|terminat\w+|"
-    r"governing law)\b",
+    r"governing law)\b|(?:يجب|الطرفان|الأطراف|الاتفاقية|العقد|المسؤولية|إنهاء)",
     re.I,
 )
 
@@ -44,10 +47,10 @@ class Profile:
 
 
 def classify(path: Path, doc: ParsedDoc, llm=None) -> Profile:
-    if path.suffix.lower() in {".csv", ".xlsx"}:
+    if path.suffix.lower() in {".csv", ".xlsx", ".xls"}:
         return Profile(SPREADSHEET, "spreadsheet file")
     if not doc.blocks and not doc.tables:
-        if path.suffix.lower() == ".pdf":
+        if path.suffix.lower() in {".pdf", ".png", ".jpg", ".jpeg"}:
             return Profile(SCANNED, "no extractable text")
         return Profile(GENERAL, "empty file")
 
