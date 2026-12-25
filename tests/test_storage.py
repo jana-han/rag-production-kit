@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from moto import mock_aws
 
 from ragkit import api
-from ragkit.blobs import GCSBlobs, LocalBlobs, S3Blobs
+from ragkit.blobs import AzureBlobs, GCSBlobs, LocalBlobs, S3Blobs, open_blobs
 from ragkit.config import Settings
 from ragkit.mcp_server import build
 from ragkit.models import Principal
@@ -53,10 +53,33 @@ class FakeGCS:
         return [FakeBlob(self.data, n) for n in self.data if n.startswith(prefix)]
 
 
-@pytest.fixture(params=["local", "s3", "gcs"])
+class FakeAzure:
+    def __init__(self):
+        self.data = {}
+
+    def upload_blob(self, name, value, overwrite=False):
+        assert overwrite or name not in self.data
+        self.data[name] = value
+
+    def download_blob(self, name):
+        data = self.data[name]
+        return type("Download", (), {"readall": lambda self: data})()
+
+    def get_blob_client(self, name):
+        blob = FakeBlob(self.data, name)
+        blob.delete_blob = blob.delete
+        return blob
+
+    def list_blobs(self, name_starts_with=""):
+        return [FakeBlob(self.data, n) for n in self.data if n.startswith(name_starts_with)]
+
+
+@pytest.fixture(params=["local", "s3", "gcs", "azure"])
 def blobs(request, tmp_path, monkeypatch):
     if request.param == "local":
         yield LocalBlobs(tmp_path)
+    elif request.param == "azure":
+        yield AzureBlobs("kit", "rag/", client=FakeAzure())
     elif request.param == "gcs":
         yield GCSBlobs("b", "rag/", client=FakeGCS())
     else:
@@ -77,6 +100,15 @@ def test_blob_backends(blobs):
     assert blobs.list() == []
     with pytest.raises(ValueError):
         blobs.put("../escape", b"x")
+
+
+def test_storage_url_picks_the_backend(tmp_path, monkeypatch):
+    assert isinstance(open_blobs("", tmp_path), LocalBlobs)
+    with pytest.raises(ValueError):
+        open_blobs("ftp://host/x", tmp_path)
+    monkeypatch.setattr("ragkit.blobs._azure_container", lambda name: FakeAzure())
+    store = open_blobs("az://docs/rag", tmp_path)
+    assert isinstance(store, AzureBlobs) and store.prefix == "rag/"
 
 
 def test_ingest_from_a_folder_of_files(tmp_path):

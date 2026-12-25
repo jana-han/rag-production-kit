@@ -14,7 +14,7 @@ def main() -> None:
     for name in ("ingest", "ask"):
         p = sub.add_parser(name)
         p.add_argument(
-            "target", help="file, folder, s3:// or gs://" if name == "ingest" else "question"
+            "target", help="file, folder, s3://, gs:// or az://" if name == "ingest" else "question"
         )
         p.add_argument("--tenant", default="demo")
         p.add_argument("--group", action="append", help="repeatable, default: everyone")

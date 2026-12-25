@@ -45,13 +45,24 @@ Agents can use MCP instead: `pip install -e '.[mcp]'`, set `RAGKIT_MCP_TENANT`,
 `RAGKIT_MCP_GROUPS` and `RAGKIT_QDRANT_URL`, then run `ragkit-mcp` (stdio). It offers
 `search_context` and `query_table`.
 
-## Storing files in S3 or Google Cloud Storage
+## Choose where files are stored
 
-```bash
-pip install -e '.[s3]'    # or '.[gcs]'
-export RAGKIT_STORAGE_URL=s3://my-bucket/rag       # or gs://my-bucket/rag
-ragkit ingest s3://my-bucket/incoming --tenant acme --group finance   # pull existing files
-```
+One setting picks the store. Nothing else changes.
+
+| Store | Install | `RAGKIT_STORAGE_URL` |
+| --- | --- | --- |
+| Local disk (default) | nothing extra | empty, or a folder path |
+| Amazon S3 or compatible | `pip install -e '.[s3]'` | `s3://bucket/prefix` |
+| Google Cloud Storage | `pip install -e '.[gcs]'` | `gs://bucket/prefix` |
+| Azure Blob Storage | `pip install -e '.[azure]'` | `az://container/prefix` |
+
+For Azure, also set `AZURE_STORAGE_ACCOUNT_URL` (managed identity) or, for development,
+`AZURE_STORAGE_CONNECTION_STRING`.
+
+To import files already in a store:
+`ragkit ingest s3://my-bucket/incoming --tenant acme --group finance`
+
+Changing the store does not move existing files; ingest them again.
 
 Credentials come from the cloud SDK (IAM role or workload identity preferred). Keep the
 bucket private with encryption and versioning on. Only original files go to the bucket:

@@ -1,9 +1,10 @@
-"""Where the original files live: local disk, Amazon S3 (or compatible) or Google Cloud Storage.
+"""Where the original files live: local disk, S3 (or compatible), Google Cloud or Azure.
 
 Credentials come from each cloud SDK's normal chain (IAM role, workload identity or
 environment). They are never read from this project's own settings.
 """
 
+import os
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
@@ -93,15 +94,52 @@ class GCSBlobs:
         return sorted(b.name[len(self.prefix) :] for b in found if not b.name.endswith("/"))
 
 
+class AzureBlobs:
+    def __init__(self, container: str, prefix: str = "", client=None):
+        if client is None:
+            client = _azure_container(container)
+        self.client, self.prefix = client, prefix
+
+    def put(self, key: str, data: bytes) -> None:
+        self.client.upload_blob(self.prefix + safe_name(key), data, overwrite=True)
+
+    def get(self, key: str) -> bytes:
+        return self.client.download_blob(self.prefix + safe_name(key)).readall()
+
+    def delete(self, key: str) -> None:
+        blob = self.client.get_blob_client(self.prefix + safe_name(key))
+        if blob.exists():
+            blob.delete_blob()
+
+    def list(self, prefix: str = "") -> list[str]:
+        found = self.client.list_blobs(name_starts_with=self.prefix + prefix)
+        return sorted(b.name[len(self.prefix) :] for b in found if not b.name.endswith("/"))
+
+
+def _azure_container(container: str):
+    """Managed identity via the account URL; a connection string for local development."""
+    from azure.storage.blob import ContainerClient
+
+    if connection := os.environ.get("AZURE_STORAGE_CONNECTION_STRING"):
+        return ContainerClient.from_connection_string(connection, container)
+    from azure.identity import DefaultAzureCredential
+
+    account = os.environ.get("AZURE_STORAGE_ACCOUNT_URL")
+    if not account:
+        raise ValueError("set AZURE_STORAGE_ACCOUNT_URL, e.g. https://name.blob.core.windows.net")
+    return ContainerClient(account, container, credential=DefaultAzureCredential())
+
+
 def open_blobs(url: str, default_dir: Path):
-    """'' or a folder path, 's3://bucket/prefix', or 'gs://bucket/prefix'."""
+    """A folder path (or empty), 's3://bucket/prefix', 'gs://...' or 'az://container/prefix'."""
     if not url:
         return LocalBlobs(default_dir)
     parsed = urlparse(url)
-    if parsed.scheme in {"s3", "gs"}:
+    backends = {"s3": S3Blobs, "gs": GCSBlobs, "az": AzureBlobs}
+    if backend := backends.get(parsed.scheme):
         prefix = parsed.path.strip("/")
         prefix = f"{prefix}/" if prefix else ""
-        return (S3Blobs if parsed.scheme == "s3" else GCSBlobs)(parsed.netloc, prefix)
+        return backend(parsed.netloc, prefix)
     if "://" in url:
         raise ValueError(f"unsupported storage URL: {url}")
     return LocalBlobs(url)
