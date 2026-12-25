@@ -28,6 +28,17 @@ Build `Principal` from your own authentication, never from the request body.
 | Replay an answer | `answer.audit_id` and `answer.lineage` |
 | Async apps | `await rag.aask(...)`, `await rag.acontext(...)` |
 | Catch errors | Every library error derives from `RagError` |
+| Limit each tenant | `RAGKIT_REQUESTS_PER_MINUTE`; the API returns 429 |
+| Cap model spend | `RAGKIT_MAX_TOKENS_PER_REQUEST`: weakest passages are dropped, then it abstains |
+| Avoid paying twice | `RAGKIT_CACHE_SIZE`: exact questions, per access rights, cleared on any change |
+| Dashboards | `on_event=OtelExporter()` with `.[otel]` |
+
+To change the embedding model or chunking safely, build a second index with its own
+`RAGKIT_DATA_DIR` and `RAGKIT_COLLECTION`, check it with `ragkit.evals.compare(live, candidate,
+golden)` or `Pipeline(shadow=candidate, ...)` on live questions, then point traffic at it.
+
+Limits and the cache live in one process. The token budget is checked before each call, using
+an estimate of the prompt, so the final usage can pass it slightly.
 
 PII masking matches common patterns only, and does not cover page images or your own
 embedder or reranker. Audit records hold questions and answers, so protect the file.
@@ -145,8 +156,8 @@ is done. Arabic has only been tested with keyword matching.
 - Charts drawn as vector graphics (no embedded image) are not sent to the vision model
 - Native Excel charts, and headers more than two rows deep
 - Faithfulness and factual-correctness evals (Ragas or DeepEval)
-- OpenTelemetry export, cost budgets, rate limits, caching
-- Index versioning with shadow runs before switching
+- Cost in currency, shared limits and cache (Redis), semantic caching
+- Automatic traffic switching between index versions
 - Streaming answers
 - Several API instances or ingest processes on one data folder
 - Automatic sync: deleting a file in your bucket does not remove it from the index

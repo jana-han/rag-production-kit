@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .blobs import safe_name
-from .errors import ProviderError
+from .errors import ProviderError, QuotaExceeded
 from .models import Principal
 from .pipeline import Pipeline
 
@@ -28,6 +28,11 @@ app = FastAPI(title="rag-production-kit")
 @app.exception_handler(ProviderError)
 def provider_down(request, error):
     return JSONResponse({"detail": "model provider unavailable"}, status_code=503)
+
+
+@app.exception_handler(QuotaExceeded)
+def too_many(request, error):
+    return JSONResponse({"detail": str(error)}, status_code=429)
 
 
 class Question(BaseModel):
@@ -79,6 +84,8 @@ def context(body: Question, who: Principal = Depends(principal)):
 def query_table(body: TableQuery, who: Principal = Depends(principal)):
     try:
         return pipeline().query_table(body.table_id, body.sql, who)
+    except QuotaExceeded:
+        raise
     except Exception as error:  # never echo engine errors, which can leak paths or data
         raise HTTPException(400, "query rejected") from error
 

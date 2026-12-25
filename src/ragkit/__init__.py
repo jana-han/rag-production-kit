@@ -7,8 +7,10 @@ from .audit import JsonlAudit
 from .config import Settings
 from .errors import (
     AccessDenied,
+    BudgetExceeded,
     ConfigError,
     ProviderError,
+    QuotaExceeded,
     RagError,
     RateLimitError,
     UnsupportedDocument,
@@ -16,6 +18,7 @@ from .errors import (
 from .interfaces import Embedder, Generator, Reranker, VectorStore, VisionModel
 from .llm import LLM, Fallback
 from .models import Answer, Chunk, Principal
+from .otel import OtelExporter
 from .pipeline import Pipeline
 from .redaction import Redactor
 
@@ -24,15 +27,18 @@ __all__ = [
     "LLM",
     "AccessDenied",
     "Answer",
+    "BudgetExceeded",
     "Chunk",
     "ConfigError",
     "Embedder",
     "Fallback",
     "Generator",
     "JsonlAudit",
+    "OtelExporter",
     "Pipeline",
     "Principal",
     "ProviderError",
+    "QuotaExceeded",
     "RagError",
     "RateLimitError",
     "Redactor",

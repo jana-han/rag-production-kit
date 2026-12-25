@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -11,11 +12,13 @@ from pathlib import Path
 
 from .audit import JsonlAudit
 from .blobs import open_blobs, safe_name
+from .cache import AnswerCache
 from .chunking import chunk_blocks, table_summary
 from .classify import SCANNED, classify
 from .config import Settings
 from .embedding import Reranker, make_embedder
-from .errors import AccessDenied
+from .errors import AccessDenied, BudgetExceeded
+from .limits import Metered, RateLimiter, estimate
 from .llm import LLM, Fallback
 from .models import Answer, Chunk, Principal
 from .parsing import parse
@@ -69,6 +72,7 @@ class Pipeline:
         store=None,
         redactor=None,
         on_event=None,
+        shadow=None,  # a second Pipeline: its retrieval is compared, never returned
     ):
         self.settings = s = settings or Settings()
         s.validate()
@@ -77,7 +81,7 @@ class Pipeline:
         if store is None:
             embedder = embedder or make_embedder(s.embedder, s.embed_model)
             path = "" if in_memory else str(root / "qdrant")
-            store = Store(embedder, url=s.qdrant_url, path=path)
+            store = Store(embedder, url=s.qdrant_url, path=path, collection=s.collection)
         self.store = store
         self.tables = TableCatalog(root / "tables")
         self.blobs = open_blobs(s.storage_url, root / "files")
@@ -90,7 +94,13 @@ class Pipeline:
                 backup = LLM(s.llm_fallback_base_url, s.llm_fallback_model, s.llm_fallback_api_key)
                 llm = Fallback(llm, backup)
         self.redactor = redactor or (Redactor() if s.redact_pii else None)
-        self.llm = Redacted(llm, self.redactor) if llm and self.redactor else llm
+        if llm and self.redactor:
+            llm = Redacted(llm, self.redactor)
+        self.llm = Metered(llm) if llm else None
+        self.limiter = RateLimiter(s.requests_per_minute) if s.requests_per_minute else None
+        self.cache = AnswerCache(s.cache_size) if s.cache_size else None
+        self.generation = 0  # changes on every ingest or delete, which empties the cache
+        self.shadow = shadow
         self.on_event = on_event or (JsonlAudit(s.audit_log) if s.audit_log else None)
         self.vision = vision or (
             LLM(s.llm_base_url, s.vision_model, s.llm_api_key)
@@ -111,7 +121,7 @@ class Pipeline:
         doc_id = _doc_id(tenant, name)
         data = path.read_bytes()
         s = self.settings
-        options = (s.storage_url, s.vision_model, str(s.contextual))
+        options = (s.storage_url, s.vision_model, str(s.contextual), s.collection)
         meta = "|".join((INDEX_VERSION, *options, *sorted(groups))).encode()
         digest = hashlib.sha256(data + meta).hexdigest()
         with self.lock:
@@ -151,6 +161,7 @@ class Pipeline:
                 self.tables.add(table, table_id, doc_id, tenant, groups)
                 chunks.append(table_summary(table, table_id, doc_id, name, profile.type))
             self.store.add(chunks, tenant, groups)
+            self.generation += 1
         return {
             "doc_id": doc_id,
             "status": "indexed",
@@ -192,14 +203,18 @@ class Pipeline:
                 self._save_manifest()
 
     def _drop_index(self, doc_id: str, tenant: str) -> None:
+        self.generation += 1
         self.store.delete(doc_id, tenant)
         self.tables.delete(doc_id, tenant)
 
     def context(self, question: str, who: Principal, history: list[str] | None = None) -> dict:
         """Evidence for an outside LLM or agent. Same access and relevance rules as ask()."""
+        self._throttle(who)
         started = time.monotonic()
-        with tracing():
+        with tracing() as trace:
+            trace.budget = self.settings.max_tokens
             question = self.standalone(question, history)
+            self._compare_shadow(question, who)
             hits = self.retrieve(question, who)
             if not self._relevant(question, hits):
                 hits = []
@@ -228,6 +243,7 @@ class Pipeline:
         }
 
     def query_table(self, table_id: str, sql: str, who: Principal) -> dict:
+        self._throttle(who)
         with self.lock:
             columns, rows = self.tables.run(sql, [table_id], who)
         return {"columns": columns, "rows": [list(r) for r in rows]}
@@ -260,13 +276,31 @@ class Pipeline:
         if not history or not self.llm:
             return question
         earlier = "\n".join(history[-6:])
-        return self.llm.complete(REWRITE_PROMPT, f"Earlier:\n{earlier}\n\nFollow-up: {question}")
+        try:
+            return self.llm.complete(
+                REWRITE_PROMPT, f"Earlier:\n{earlier}\n\nFollow-up: {question}"
+            )
+        except BudgetExceeded:
+            return question
 
     def ask(self, question: str, who: Principal, history: list[str] | None = None) -> Answer:
+        self._throttle(who)
         started = time.monotonic()
-        with tracing():
+        with tracing() as trace:
+            trace.budget = self.settings.max_tokens
             standalone = self.standalone(question, history)
-            answer = self._answer(standalone, who)
+            self._compare_shadow(standalone, who)
+            key = (self.generation, who.tenant, tuple(sorted(who.groups)), standalone)
+            cached = self.cache.get(key) if self.cache else None
+            if cached:
+                answer = copy.deepcopy(cached)
+            else:
+                try:
+                    answer = self._answer(standalone, who)
+                except BudgetExceeded as error:
+                    answer = Answer(NOT_FOUND, abstained=True, checks=[str(error)])
+                if self.cache and not answer.abstained:
+                    self.cache.put(key, copy.deepcopy(answer))
             answer.question = standalone
             answer.audit_id, answer.lineage = self._record(
                 "ask",
@@ -278,8 +312,39 @@ class Pipeline:
                 abstained=answer.abstained,
                 sql=answer.sql,
                 checks=answer.checks,
+                cache_hit=bool(cached),
             )
         return answer
+
+    def _throttle(self, who: Principal) -> None:
+        if self.limiter:
+            self.limiter.check(who.tenant)
+
+    def _compare_shadow(self, question: str, who: Principal) -> None:
+        """Run the candidate's retrieval in the background and report the difference."""
+        if not (self.shadow and self.on_event):
+            return
+
+        def run():
+            try:
+                started = time.monotonic()
+                new = {h.source for h in self.shadow.retrieve(question, who)}
+                elapsed = round((time.monotonic() - started) * 1000)
+                old = {h.source for h in self.retrieve(question, who)}
+                self.on_event(
+                    {
+                        "event": "shadow",
+                        "time": datetime.now(UTC).isoformat(),
+                        "tenant": who.tenant,
+                        "only_current": sorted(old - new),
+                        "only_candidate": sorted(new - old),
+                        "latency_ms": elapsed,
+                    }
+                )
+            except Exception:
+                log.warning("shadow run failed", exc_info=True)
+
+        threading.Thread(target=run, daemon=True).start()
 
     async def aask(self, question: str, who: Principal, history: list[str] | None = None) -> Answer:
         return await asyncio.to_thread(self.ask, question, who, history)
@@ -351,6 +416,10 @@ class Pipeline:
                 hits = [source, *(h for h in hits if h is not source)]
                 evidence = [result, *(h.text for h in hits[1:])]
 
+        budget = self.settings.max_tokens
+        while budget and len(evidence) > 1 and estimate(*evidence) * 2 > budget:
+            evidence = evidence[:-1]
+        hits = hits[: len(evidence)]
         numbered = "\n\n".join(f"[{i}] {t}" for i, t in enumerate(evidence, start=1))
         text = self.llm.complete(ANSWER_PROMPT, f"Question: {question}\n\nEvidence:\n{numbered}")
         if text.startswith("NOT_FOUND"):

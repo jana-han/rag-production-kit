@@ -26,6 +26,10 @@ class Settings:
     llm_fallback_api_key: str = field(default_factory=lambda: _env("LLM_FALLBACK_API_KEY"))
     redact_pii: bool = field(default_factory=lambda: _env("REDACT_PII") == "1")
     audit_log: str = field(default_factory=lambda: _env("AUDIT_LOG"))  # JSONL file path
+    collection: str = field(default_factory=lambda: _env("COLLECTION", "chunks"))
+    requests_per_minute: int = field(default_factory=lambda: int(_env("REQUESTS_PER_MINUTE", "0")))
+    max_tokens: int = field(default_factory=lambda: int(_env("MAX_TOKENS_PER_REQUEST", "0")))
+    cache_size: int = field(default_factory=lambda: int(_env("CACHE_SIZE", "0")))  # 0 = off
     vision_model: str = field(default_factory=lambda: _env("VISION_MODEL"))  # uses LLM_BASE_URL
     contextual: bool = field(default_factory=lambda: _env("CONTEXTUAL") == "1")
     candidates: int = field(default_factory=lambda: int(_env("CANDIDATES", "50")))
@@ -46,5 +50,7 @@ class Settings:
             problems.append("llm_base_url needs llm_model")
         if self.llm_fallback_base_url and not (self.llm_base_url and self.llm_fallback_model):
             problems.append("a fallback needs llm_base_url and llm_fallback_model")
+        if min(self.requests_per_minute, self.max_tokens, self.cache_size) < 0:
+            problems.append("limits cannot be negative")
         if problems:
             raise ConfigError("; ".join(problems))

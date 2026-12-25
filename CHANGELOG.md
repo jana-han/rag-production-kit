@@ -11,6 +11,8 @@ may break the API; breaking changes are listed here.
   reranker, vector store and generator
 - Typed errors, provider retries and a fallback provider
 - PII masking before model calls, audit records with lineage, `aask` and `acontext`
+- Per-tenant rate limits, per-request token budgets, answer cache, circuit breaker
+- OpenTelemetry spans, shadow retrieval, `evals.compare`, expected facts and latency in evals
 - Scan and chart reading, messy spreadsheets and `.xls`, parent and child chunks,
   contextual retrieval, follow-up questions, latest-version preference, Arabic matching
 

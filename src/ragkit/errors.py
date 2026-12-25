@@ -17,6 +17,14 @@ class AccessDenied(RagError, PermissionError):
     pass
 
 
+class QuotaExceeded(RagError):
+    """A tenant sent too many requests."""
+
+
+class BudgetExceeded(RagError):
+    pass
+
+
 class ProviderError(RagError):
     """A model provider failed. `retryable` means another attempt or provider may work."""
 

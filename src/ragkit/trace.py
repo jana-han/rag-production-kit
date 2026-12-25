@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 class Trace:
     models: list[str] = field(default_factory=list)
     tokens: int = 0
+    budget: int = 0  # 0 means no limit
     redactions: Counter = field(default_factory=Counter)
     reranked: bool = False
 

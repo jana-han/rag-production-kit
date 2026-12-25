@@ -7,19 +7,17 @@ from qdrant_client import QdrantClient, models
 from .embedding import sparse
 from .models import Chunk, Principal
 
-COLLECTION = "chunks"
-
 
 class Store:
-    def __init__(self, embedder, url: str = "", path: str = ""):
-        self.embedder = embedder
+    def __init__(self, embedder, url: str = "", path: str = "", collection: str = "chunks"):
+        self.embedder, self.collection = embedder, collection
         if url:
             self.client = QdrantClient(url=url)
         else:
             self.client = QdrantClient(path=path) if path else QdrantClient(":memory:")
-        if not self.client.collection_exists(COLLECTION):
+        if not self.client.collection_exists(self.collection):
             self.client.create_collection(
-                COLLECTION,
+                self.collection,
                 vectors_config={
                     "dense": models.VectorParams(
                         size=embedder.size, distance=models.Distance.COSINE
@@ -50,11 +48,11 @@ class Store:
                     payload=payload,
                 )
             )
-        self.client.upsert(COLLECTION, points)
+        self.client.upsert(self.collection, points)
 
     def delete(self, doc_id: str, tenant: str) -> None:
         self.client.delete(
-            COLLECTION,
+            self.collection,
             models.FilterSelector(
                 filter=models.Filter(must=[_match("doc_id", doc_id), _match("tenant", tenant)])
             ),
@@ -71,7 +69,7 @@ class Store:
         )
         indices, values = sparse(query)
         result = self.client.query_points(
-            COLLECTION,
+            self.collection,
             prefetch=[
                 models.Prefetch(
                     query=self.embedder.embed_query(query),

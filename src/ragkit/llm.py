@@ -73,16 +73,28 @@ class LLM:
 
 
 class Fallback:
-    """Use the second generator when the first is rate limited, down or timing out."""
+    """Use the second generator when the first is rate limited, down or timing out.
 
-    def __init__(self, primary, secondary):
+    After `failures` errors in a row the first one is skipped for `cooldown` seconds.
+    """
+
+    def __init__(self, primary, secondary, failures: int = 3, cooldown: float = 30):
         self.primary, self.secondary = primary, secondary
+        self.failures, self.cooldown = failures, cooldown
+        self.errors, self.open_until = 0, 0.0
         self.model = f"{primary.model}|{secondary.model}"
 
     def complete(self, system: str, user: str) -> str:
-        try:
-            return self.primary.complete(system, user)
-        except ProviderError as error:
-            if not error.retryable:
-                raise
-            return self.secondary.complete(system, user)
+        if time.monotonic() >= self.open_until:
+            try:
+                reply = self.primary.complete(system, user)
+            except ProviderError as error:
+                if not error.retryable:
+                    raise
+                self.errors += 1
+                if self.errors >= self.failures:
+                    self.open_until = time.monotonic() + self.cooldown
+            else:
+                self.errors = 0
+                return reply
+        return self.secondary.complete(system, user)
