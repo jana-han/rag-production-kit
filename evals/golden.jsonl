@@ -1,0 +1,5 @@
+{"question": "How many days of annual leave do employees receive?", "tenant": "demo", "groups": ["everyone"], "expected_source": "leave-policy.md", "expected_facts": ["annual leave"]}
+{"question": "When is a medical note needed for sick leave?", "tenant": "demo", "groups": ["everyone"], "expected_source": "leave-policy.md"}
+{"question": "What is the revenue by region and quarter?", "tenant": "demo", "groups": ["everyone"], "expected_source": "sales.csv"}
+{"question": "What is the parental bereavement helicopter allowance?", "tenant": "demo", "groups": ["everyone"], "unanswerable": true}
+{"question": "How many days of annual leave do employees receive?", "tenant": "other", "groups": ["everyone"], "forbidden_sources": ["leave-policy.md", "sales.csv"]}
